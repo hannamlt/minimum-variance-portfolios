@@ -1,0 +1,381 @@
+# PS3 Advanced: complete the six functions below.
+# The report reuses these functions for both estimation windows.
+# Keep the function names, arguments, return types, and docstrings.
+# Leave the input arrays unchanged; some checks verify this.
+# Replace each error("Complete ...") expression with your calculation.
+# The setup lines, return statements, and solver roundoff cleanup are supplied.
+# Save your code, then run from the PS3 folder:
+# julia --project=. --startup-file=no check_submission.jl
+#
+# The docstrings and hints refer to tasks in these two L6a course examples.
+# README.md links both notebooks in its course example table.
+# Minimum variance: CHEME-5660-L6a-Example-Data-MinVar-Portfolio-Fall-2026.ipynb
+# Portfolio simulation: CHEME-5660-L6a-Example-MAGBM-Portfolio-Fall-2026.ipynb
+#
+# Each docstring ends with Course references: the example notebook cells
+# that show the Julia code, the L5b and L6a lecture slides that explain the
+# calculation, and the matching slide in the PS3 mathematical companion
+# (docs/PS3-Mathematical-Companion.pdf). README.md links all of them.
+# Some example cells wrap their calculation in a let ... end block. Copy only
+# the lines you need and rename variables to match this file.
+
+"""
+    estimate_inputs(dataset::Dict{String,DataFrame}, my_list_of_tickers::Array{String,1};
+        Δt::Float64 = 1.0/252.0) -> Tuple
+
+Estimate the mean growth rates and covariance matrix for one estimation window.
+
+### Arguments
+
+- `dataset`: Price tables keyed by ticker. Each `DataFrame` has `timestamp`
+  and `volume_weighted_average_price` (USD/share) columns. The supplied
+  loader has already selected the window's rows and aligned the dates.
+- `my_list_of_tickers`: Stock order for the columns of `G` and the entries
+  of `ĝ` and `Σ̂_g`.
+- `Δt`: Length of one interval in years. Daily data use `1/252`.
+
+### Returns
+
+A tuple `(G, ĝ, Σ̂_g)`:
+
+- `G`: Growth-rate matrix (1/year). Rows are intervals and columns are stocks.
+- `ĝ`: Sample-mean growth rate of each stock (1/year).
+- `Σ̂_g`: Sample covariance matrix of the growth rates (1/year²).
+
+### Method
+
+Calculate the daily growth rates, then the sample mean and sample
+covariance of each column. Use sample means, not the L4b growth
+regression. Keep every interval in `dataset`.
+
+### Course references
+
+- Example code: `CHEME-5660-L6a-Example-Data-MinVar-Portfolio-Fall-2026.ipynb`,
+  Task 1, the cell under "Estimate the portfolio inputs". Its `G`, `ĝ`,
+  and `Σ̂_g` lines are the three calculations here. Skip its date checks,
+  `Ĉ`, and `ρ̂`; the PS3 loader has already aligned the dates.
+- Lecture slides: L5b slide 19, "The Data Matrix and the Sample
+  Covariance". L6a slide 20, "Estimated Inputs", explains why PS3 uses
+  sample means.
+- PS3 companion: slide 5, "Study 1: Estimate the Growth Rates".
+"""
+function estimate_inputs(dataset::Dict{String,DataFrame},
+    my_list_of_tickers::Array{String,1}; Δt::Float64 = 1.0/252.0)::Tuple
+
+    # Annualized daily log growth rates (1/year); rows = intervals, columns = stocks -
+    G = log_growth_matrix(dataset, my_list_of_tickers, Δt = Δt);
+
+    # Sample-mean growth rate of each stock (1/year) -
+    ĝ = mean(G, dims=1) |> vec;
+
+    # Sample covariance of the growth rates (1/year²), divisor = rows - 1 -
+    Σ̂_g = cov(G, dims=1);
+
+    # Return the three arrays in this order -
+    return (G, ĝ, Σ̂_g);
+end
+
+"""
+    minimum_variance_weights(ĝ::Array{Float64,1}, Σ̂_g::Array{Float64,2};
+        allow_shorts::Bool = false) -> Array{Float64,1}
+
+Compute the global minimum-variance (GMV) weights for one estimation window.
+
+### Arguments
+
+- `ĝ`: Sample-mean growth rates from `estimate_inputs` (1/year).
+- `Σ̂_g`: Positive-definite sample covariance matrix from `estimate_inputs`
+  (1/year²), in the same stock order as `ĝ`.
+- `allow_shorts`: `true` permits negative weights (short positions); `false`
+  requires every weight to be nonnegative.
+
+### Returns
+
+- `w`: One weight per stock, in the order of `ĝ`. The weights sum to one.
+
+### Method
+
+When `allow_shorts` is `true`, use the closed-form weights with a linear
+solve. Otherwise, call the course solver with long-only bounds. Keep the
+supplied growth floor `R = minimum(ĝ)`, as in the example: every fully
+invested long-only allocation meets this floor, so it excludes no
+allocation. Do not add a growth target or a borrowing fee.
+
+### Course references
+
+- Example code: `CHEME-5660-L6a-Example-Data-MinVar-Portfolio-Fall-2026.ipynb`,
+  Task 1. Shorts allowed: the `x` and `w` lines in the cell under
+  "Compute the global minimum-variance portfolio". Long only: the
+  `build(...)` call under "Add long-only bounds" and the `solve` and
+  `solution["argmax"]` lines in the cell after it. Skip the `σ` line and
+  the `@assert` checks.
+- Lecture slides: L6a slides 11–13 cover the GMV problem, its
+  closed-form weights, and the meaning of a negative weight. L6a slides
+  18–19 cover "The Long-Only Problem" and "The Growth Floor".
+- PS3 companion: slides 6–7, "Study 1: Choose the Allocations" and
+  "Study 1: Solve the Shorts-Allowed Problem".
+"""
+function minimum_variance_weights(ĝ::Array{Float64,1}, Σ̂_g::Array{Float64,2};
+    allow_shorts::Bool = false)::Array{Float64,1}
+
+    # Initialize -
+    M = length(ĝ); # number of firms
+
+    if allow_shorts
+        # Closed-form GMV: w = Σ⁻¹1 / (1ᵀΣ⁻¹1), via a linear solve (no explicit inverse) -
+        one_vector = ones(M);
+        x = Σ̂_g \ one_vector;
+
+        # Normalize so the weights sum to one; negative entries are short positions -
+        w = x / (one_vector'*x);
+    else
+        # Set up the long-only bounds, as in the notebook -
+        bounds = zeros(M, 2); # column 1: lower bounds, column 2: upper bounds
+        bounds[:,2] .= 1.0;
+
+        # Long-only problem with the window's covariance and mean growth rates -
+        problem = build(MyMarkowitzRiskyAssetOnlyPortfolioChoiceProblem, (
+            Σ = Σ̂_g,
+            μ = ĝ,
+            bounds = bounds,
+            initial = (1/M)*ones(M),
+            R = minimum(ĝ)
+        ));
+
+        # Solve with the course solver and extract the optimal weights -
+        solution = solve(problem);
+        w = solution["argmax"];
+
+        # Remove solver roundoff at zero bounds (supplied) -
+        w[abs.(w) .< 1e-6] .= 0.0;
+        w = w / sum(w);
+    end
+
+    return w;
+end
+
+"""
+    portfolio_path(prices::Array{Float64,2}, w::Array{Float64,1}, W₀::Float64) -> Tuple
+
+Convert initial weights to fixed share counts and value the holdings on every day.
+
+### Arguments
+
+- `prices`: Share prices (USD/share). Rows are trading days, with day 0 in
+  row 1. Columns are stocks.
+- `w`: Initial weights, in the column order of `prices`.
+- `W₀`: Initial wealth (USD).
+
+### Returns
+
+A tuple `(shares, W)`:
+
+- `shares`: Signed, fractional share count for each stock. A negative count
+  means shares owed.
+- `W`: Gross wealth (USD) for every row of `prices`, including day 0. Keep
+  zero or negative values if they occur.
+
+### Method
+
+Hold the share counts fixed; do not rebalance. A negative weight gives a
+negative share count, so the same calculation handles short positions.
+Do not subtract borrowing fees here; `borrowing_costs` calculates them.
+
+### Course references
+
+- Example code: `CHEME-5660-L6a-Example-MAGBM-Portfolio-Fall-2026.ipynb`,
+  Task 2. The `shares` line under "Convert the weights to share counts"
+  and the `W_actual` line under "Calculate wealth from the fixed
+  holdings". The example's `prices_2025` is the `prices` argument here.
+  The example uses long-only weights, but the same two lines work when
+  some weights are negative.
+- Lecture slides: L5b slide 24, "Buy-and-Hold Wealth". L6a slide 13,
+  "What Does a Negative Weight Mean?", explains signed share counts.
+- PS3 companion: slide 10, "Study 2: Hold the Shares".
+"""
+function portfolio_path(prices::Array{Float64,2}, w::Array{Float64,1},
+    W₀::Float64)::Tuple
+
+    # Initialize -
+    S₀ = prices[1,:]; # initial share prices (USD/share), as in the notebook
+
+    # Dollars per firm divided by day-0 price gives signed, fractional share counts -
+    shares = (w*W₀) ./ S₀;
+
+    # Value the fixed holdings on every day (no rebalancing): W[j] = Σᵢ prices[j,i]*shares[i] -
+    W = prices*shares;
+
+    return (shares, W);
+end
+
+"""
+    borrowing_costs(prices::Array{Float64,2}, shares::Array{Float64,1},
+        annual_rate::Float64, Δt::Float64) -> Float64
+
+Calculate the total borrowing fee on the short positions over the holding period.
+
+### Arguments
+
+- `prices`: Share prices (USD/share) from day 0 through the closing day. Rows
+  are trading days and columns are stocks.
+- `shares`: Signed, fixed share counts from `portfolio_path`.
+- `annual_rate`: Annual borrowing rate as a fraction, for example `0.03`
+  for 3%. A rate of `0.0` gives no fee, so the report uses gross wealth for
+  its 0% results.
+- `Δt`: Length of one trading interval in years.
+
+### Returns
+
+- `total_fee`: Total borrowing fee (USD). It is zero when no shares are owed
+  or the rate is zero.
+
+### Method
+
+This fee is a PS3 extension. For each interval, charge `annual_rate*Δt`
+times the value of the shares owed at the start of the interval. The
+final row is the closing day and starts no interval. Fees are paid on the
+closing day, do not compound, and do not change the share counts.
+
+### Course references
+
+- Example code: none; the course examples omit borrowing fees. The loops
+  are supplied, and each TODO needs one number or one product.
+  `prices[j,i]` is the price in row `j` (day) and column `i` (stock).
+- Lecture slides: L6a slide 13, "What Does a Negative Weight Mean?",
+  explains how a short position works. The lecture ignores the borrowing
+  fee that PS3 adds.
+- PS3 companion: slide 13, "Study 2: Accumulate Borrowing Fees".
+"""
+function borrowing_costs(prices::Array{Float64,2}, shares::Array{Float64,1},
+    annual_rate::Float64, Δt::Float64)::Float64
+
+    # Initialize -
+    N, M = size(prices); # price rows and firms
+
+    # Accumulated fee (USD) -
+    total_fee = 0.0;
+
+    for i ∈ 1:M
+        if shares[i] < 0.0 # only borrowed shares incur fees
+            shares_owed = -shares[i]; # positive number of shares owed
+
+            for j ∈ 1:(N-1) # interval starts; exclude the final closing-day row
+                # Value of the shares owed at the start of interval j (USD) -
+                short_value = prices[j,i]*shares_owed;
+
+                # Simple (non-compounding) daily fee on that value -
+                total_fee += annual_rate*Δt*short_value;
+            end
+        end
+    end
+
+    return total_fee;
+end
+
+"""
+    build_magbm(ĝ::Array{Float64,1}, Σ̂_g::Array{Float64,2};
+        Δt::Float64 = 1.0/252.0) -> MyMultipleAssetGeometricBrownianMotionEquityModel
+
+Build the multiple-asset GBM (MAGBM) price model for one estimation window.
+
+### Arguments
+
+- `ĝ`: Sample-mean growth rates (1/year).
+- `Σ̂_g`: Positive-definite sample covariance matrix of the growth rates
+  (1/year²).
+- `Δt`: Length of the interval used to estimate `ĝ` and `Σ̂_g`, in years.
+
+### Returns
+
+- `model`: A `MyMultipleAssetGeometricBrownianMotionEquityModel` with drift
+  vector `μ` (1/year) and covariance factor `A` (1/√year). The supplied
+  report passes it to the package's `sample` function to simulate prices.
+
+### Method
+
+Convert the growth-rate covariance to a covariance rate, factor it, and
+add the half-variance correction to the mean growth rates. The supplied
+code builds the model from the drift and the factor.
+
+### Course references
+
+- Example code: `CHEME-5660-L6a-Example-MAGBM-Portfolio-Fall-2026.ipynb`,
+  Task 1. The `Ĉ` line under "Estimate mean growth rates and
+  covariance", the `A` line under "Construct the price model", and the
+  `μ̂` line in the cell after it. The `build(...)` call is supplied.
+- Lecture slides: L5b slides 11–14 cover the MAGBM model, the covariance
+  factor, and the one-step price update with its half-variance term.
+  L5b slide 21, "Estimating the Covariance Rate".
+- PS3 companion: slide 16, "Advanced: Construct the MAGBM Model".
+"""
+function build_magbm(ĝ::Array{Float64,1}, Σ̂_g::Array{Float64,2};
+    Δt::Float64 = 1.0/252.0)::MyMultipleAssetGeometricBrownianMotionEquityModel
+
+    # Covariance rate (1/year): growth rates were scaled by 1/Δt, so Var scales by 1/Δt² -
+    Ĉ = Σ̂_g*Δt;
+
+    # Lower Cholesky factor, Ĉ = A*Aᵀ (1/√year) -
+    A = cholesky(Ĉ).L |> Matrix;
+
+    # Price drift: add back the half-variance (Itô) term that sample subtracts per step -
+    μ̂ = ĝ .+ 0.5*diag(Ĉ);
+
+    # Build the actual course model (supplied) -
+    model = build(MyMultipleAssetGeometricBrownianMotionEquityModel, (
+        μ = μ̂,
+        A = A
+    ));
+    return model;
+end
+
+"""
+    benchmark_probability(W_T::Array{Float64,1}, W₀::Float64,
+        g_y::Float64, N::Int64, Δt::Float64) -> Float64
+
+Estimate the probability that net terminal wealth beats the benchmark.
+
+### Arguments
+
+- `W_T`: Net terminal wealth (USD), one value per simulated path. The
+  supplied report has already subtracted borrowing fees.
+- `W₀`: Initial wealth (USD).
+- `g_y`: Benchmark growth rate, continuously compounded (1/year).
+- `N`: Number of holding intervals (126 in PS3).
+- `Δt`: Length of one holding interval, in years.
+
+### Returns
+
+- `p̂`: Fraction of paths with positive scaled NPV, between 0 and 1. It is
+  not a percentage.
+
+### Method
+
+In PS3 the target scaled NPV is zero. A path succeeds only when its
+scaled NPV is strictly positive. Keep every path in the denominator,
+including paths with zero or negative wealth.
+
+### Course references
+
+- Example code: `CHEME-5660-L6a-Example-MAGBM-Portfolio-Fall-2026.ipynb`,
+  Task 3. The `ρ` line in the first Task 3 cell, then the `p̂` line under
+  "Estimate the target probability". Use `W_T` in place of
+  `simulated_wealth[end, :]`. Skip the `se` line and the summary table.
+- Lecture slides: L6a slide 21, "Portfolio Wealth and Scaled NPV".
+- PS3 companion: slide 18, "Advanced: Estimate the Success Probability".
+"""
+function benchmark_probability(W_T::Array{Float64,1}, W₀::Float64,
+    g_y::Float64, N::Int64, Δt::Float64)::Float64
+
+    # Initialize -
+    T = N*Δt; # holding period (years); N counts intervals, not price rows
+    ρ_target = 0.0; # a positive scaled NPV means we beat the benchmark
+    n = length(W_T); # number of simulated paths
+
+    # Scaled NPV of each path, discounting terminal wealth at the benchmark rate -
+    ρ_T = (W_T ./ W₀)*exp(-g_y*T) .- 1.0;
+
+    # Strict inequality; every path (including W_T ≤ 0) stays in the denominator -
+    p̂ = count(ρ_T .> ρ_target)/n;
+
+    return p̂;
+end
