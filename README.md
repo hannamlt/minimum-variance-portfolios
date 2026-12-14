@@ -1,6 +1,6 @@
-# PS3: Does More Recent Data Lead to a Better Portfolio?
+# Does More Recent Data Lead to a Better Portfolio?
 
-*CHEME 5660 · Cornell University · Fall 2026 · Advanced track · Julia*
+*Cornell CHEME 5660, Problem Set 3 · Fall 2026 · Advanced track · Julia*
 
 Global minimum-variance (GMV) portfolios over 8 stocks, estimated on two windows: a long one (2014–2025) and a short, recent one (2025 only). Each window gives a long-only portfolio and a shorts-allowed one. All of them are then held through the first half of 2026, with short-borrowing fees, and compared against an equal-weight portfolio and a 5% benchmark. A multi-asset GBM model estimates each portfolio's probability of beating the benchmark.
 
